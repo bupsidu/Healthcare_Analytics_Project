@@ -34,7 +34,7 @@ export const dashboardService = {
     const codigoDeis = establecimiento.id_establecimiento
     const headers = { Authorization: `Bearer ${token}` }
 
-    // 1. Clima de Open-Meteo vía FastAPI
+    // 1. Clima en vivo de Open-Meteo vía FastAPI
     const respClima = await fetch(`${API_BASE_URL}/establecimientos/${hospitalId}/clima`, { headers })
     if (!respClima.ok) {
       throw new Error('No fue posible obtener el clima del establecimiento desde el servidor.')
@@ -82,7 +82,9 @@ export const dashboardService = {
     }
 
     try {
-      const queryDeis = codigoDeis ? `?id_establecimiento=${encodeURIComponent(codigoDeis)}&limit=30` : '?limit=30'
+      const queryDeis = codigoDeis
+        ? `?id_establecimiento=${encodeURIComponent(codigoDeis)}&limit=100`
+        : '?limit=100'
       const respDemanda = await fetch(`${API_BASE_URL}/demanda-diaria${queryDeis}`, { headers })
       if (respDemanda.ok) {
         const demandaData = await respDemanda.json()
@@ -99,11 +101,28 @@ export const dashboardService = {
       // Continúa sin bloquear
     }
 
-    // 3. Predicciones reales ML (/predict/proyeccion-96h y /predicciones/historial)
+    // 3. Predicciones reales ML (/predicciones/historial + /predict/proyeccion-96h)
     const prediccionesPorFecha = {}
     let pacientesHoy = null
     let pacientesManana = null
     let diasProyeccion = []
+
+    try {
+      const queryDeis = codigoDeis
+        ? `?id_establecimiento=${encodeURIComponent(codigoDeis)}&limit=100`
+        : '?limit=100'
+      const respHistPred = await fetch(`${API_BASE_URL}/predicciones/historial${queryDeis}`, { headers })
+      if (respHistPred.ok) {
+        const histPredData = await respHistPred.json()
+        for (const item of histPredData.items || []) {
+          if (item.pacientes_predichos !== null && prediccionesPorFecha[item.fecha] === undefined) {
+            prediccionesPorFecha[item.fecha] = item.pacientes_predichos
+          }
+        }
+      }
+    } catch {
+      // Si aún no hay predicciones guardadas, continúa sin error
+    }
 
     try {
       const respProy = await fetch(
@@ -143,23 +162,15 @@ export const dashboardService = {
       promedioHistorico = (pacientesHoy !== null ? pacientesHoy : atencionesHoy) || 1
     }
 
-    // Valor de demanda de hoy (IA si existe, si no registros reales)
     const valorAfluencia = pacientesHoy !== null ? pacientesHoy : atencionesHoy
-
-    // Desvío porcentual respecto al promedio habitual
     const diffPromedioPct =
       promedioHistorico > 0
         ? Math.round(((valorAfluencia - promedioHistorico) / promedioHistorico) * 100)
         : 0
 
-    // Semáforo relativo al promedio:
-    // Verde: dentro del flujo normal (<= +15%)
-    // Amarillo: aumento moderado (+16% a +35%)
-    // Rojo: pico inusual de consultas (> +35%)
     const semaforoDemanda =
       diffPromedioPct > 35 ? 'rojo' : diffPromedioPct > 15 ? 'amarillo' : 'verde'
 
-    // Comparativa de mañana (si la IA la calculó)
     let comparativaManana = null
     if (pacientesManana !== null && valorAfluencia > 0) {
       const diffPct = Math.round(((pacientesManana - valorAfluencia) / valorAfluencia) * 100)
@@ -170,7 +181,7 @@ export const dashboardService = {
       }
     }
 
-    // Serie semanal para el gráfico
+    // Serie semanal actual (centrada en hoy + días de proyección 96h)
     const fechasSet = new Set()
     for (let offset = -3; offset <= 3; offset++) {
       const d = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + offset)
@@ -241,6 +252,10 @@ export const dashboardService = {
       },
       grafico: {
         serieSemanal,
+        registrosPorFecha,
+        prediccionesPorFecha,
+        hoyISO,
+        atencionesHoy,
         hayPredicciones,
         hayRegistros,
       },

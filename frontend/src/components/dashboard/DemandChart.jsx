@@ -1,5 +1,5 @@
 // frontend/src/components/dashboard/DemandChart.jsx
-import React from 'react'
+import React, { useState, useMemo } from 'react'
 import {
   ResponsiveContainer,
   LineChart,
@@ -10,8 +10,29 @@ import {
   Tooltip,
   ReferenceLine,
 } from 'recharts'
-import { TrendingUp, RefreshCw, Info } from 'lucide-react'
+import { TrendingUp, RefreshCw, Info, ChevronLeft, ChevronRight } from 'lucide-react'
 import Card from '../ui/Card'
+
+const DIAS_SEMANA_CORTOS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
+const DIAS_SEMANA_LARGOS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
+const MESES_CORTOS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
+
+function parseFechaLocal(isoDate) {
+  const [y, m, d] = isoDate.split('-').map(Number)
+  return new Date(y, m - 1, d)
+}
+
+function formatFechaISO(dateObj) {
+  const y = dateObj.getFullYear()
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0')
+  const d = String(dateObj.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function formatDiaMesCorto(isoDate) {
+  const f = parseFechaLocal(isoDate)
+  return `${f.getDate()} ${MESES_CORTOS[f.getMonth()]}`
+}
 
 function CustomTooltip({ active, payload }) {
   if (!active || !payload || payload.length === 0) return null
@@ -59,15 +80,100 @@ function CustomTooltip({ active, payload }) {
 }
 
 export default function DemandChart({ grafico, establecimiento, onRefresh }) {
+  // 0 = vista actual (en vivo + 96h); -1 = semana pasada (Lun-Dom); -2 = hace 2 semanas, etc.
+  const [semanaOffset, setSemanaOffset] = useState(0)
+
+  const { serieVisible, etiquetaRango, hayPrediccionesVista, hayRegistrosVista } = useMemo(() => {
+    if (!grafico) {
+      return { serieVisible: [], etiquetaRango: '', hayPrediccionesVista: false, hayRegistrosVista: false }
+    }
+
+    const { serieSemanal, registrosPorFecha = {}, prediccionesPorFecha = {}, hoyISO } = grafico
+
+    // Vista actual (en vivo con proyección a 96 horas)
+    if (semanaOffset === 0 || !hoyISO) {
+      const primera = serieSemanal[0]?.fecha
+      const ultima = serieSemanal[serieSemanal.length - 1]?.fecha
+      return {
+        serieVisible: serieSemanal,
+        etiquetaRango:
+          primera && ultima ? `${formatDiaMesCorto(primera)} – ${formatDiaMesCorto(ultima)}` : 'Actual',
+        hayPrediccionesVista: serieSemanal.some((p) => p.prediccion !== null),
+        hayRegistrosVista: serieSemanal.some((p) => p.registros !== null),
+      }
+    }
+
+    // Semanas anteriores alineadas de Lunes a Domingo
+    const hoyObj = parseFechaLocal(hoyISO)
+    const diaSemana = hoyObj.getDay() // 0 = Dom, 1 = Lun ... 6 = Sáb
+    const diasDesdeLunes = diaSemana === 0 ? 6 : diaSemana - 1
+    const lunesActual = new Date(
+      hoyObj.getFullYear(),
+      hoyObj.getMonth(),
+      hoyObj.getDate() - diasDesdeLunes
+    )
+
+    const lunesObjetivo = new Date(
+      lunesActual.getFullYear(),
+      lunesActual.getMonth(),
+      lunesActual.getDate() + semanaOffset * 7
+    )
+
+    const dias = []
+    for (let i = 0; i < 7; i++) {
+      const f = new Date(
+        lunesObjetivo.getFullYear(),
+        lunesObjetivo.getMonth(),
+        lunesObjetivo.getDate() + i
+      )
+      const fechaISO = formatFechaISO(f)
+      const diaCorto = DIAS_SEMANA_CORTOS[f.getDay()]
+      const diaLargo = DIAS_SEMANA_LARGOS[f.getDay()]
+      const mesCorto = MESES_CORTOS[f.getMonth()]
+      const numDia = f.getDate()
+      const esFuturo = fechaISO > hoyISO
+
+      const registros = esFuturo
+        ? null
+        : registrosPorFecha[fechaISO] !== undefined
+        ? registrosPorFecha[fechaISO]
+        : null
+
+      const prediccion =
+        prediccionesPorFecha[fechaISO] !== undefined
+          ? prediccionesPorFecha[fechaISO]
+          : null
+
+      dias.push({
+        fecha: fechaISO,
+        dia: `${diaCorto} ${numDia}`,
+        diaCompleto: `${diaLargo} ${numDia} ${mesCorto}`,
+        esHoy: fechaISO === hoyISO,
+        registros,
+        prediccion,
+      })
+    }
+
+    const primera = dias[0]?.fecha
+    const ultima = dias[dias.length - 1]?.fecha
+
+    return {
+      serieVisible: dias,
+      etiquetaRango:
+        primera && ultima ? `${formatDiaMesCorto(primera)} – ${formatDiaMesCorto(ultima)}` : '',
+      hayPrediccionesVista: dias.some((p) => p.prediccion !== null),
+      hayRegistrosVista: dias.some((p) => p.registros !== null),
+    }
+  }, [grafico, semanaOffset])
+
   if (!grafico) return null
 
-  const { serieSemanal, hayPredicciones } = grafico
-  const puntoHoy = serieSemanal.find((p) => p.esHoy)
+  const puntoHoy = serieVisible.find((p) => p.esHoy)
 
   return (
     <Card className="!p-6 sm:!p-7 font-sans">
       {/* Cabecera del gráfico */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-100">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-xl bg-clinical-50 text-clinical-600 flex items-center justify-center shrink-0">
             <TrendingUp className="w-5 h-5" />
@@ -82,9 +188,46 @@ export default function DemandChart({ grafico, establecimiento, onRefresh }) {
           </div>
         </div>
 
-        {/* Leyenda y botón actualizar */}
-        <div className="flex items-center flex-wrap gap-3">
-          <div className="flex items-center gap-4 text-xs font-semibold text-slate-600 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/70">
+        {/* Navegador de semanas, leyenda y botón actualizar */}
+        <div className="flex items-center flex-wrap gap-2.5">
+          {/* Selector de semana con flechas < y > */}
+          <div className="inline-flex items-center bg-slate-50 border border-slate-200/80 rounded-xl p-0.5">
+            <button
+              type="button"
+              onClick={() => setSemanaOffset((prev) => prev - 1)}
+              className="p-1.5 rounded-lg text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-2xs transition cursor-pointer"
+              title="Semana anterior"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <span className="px-2.5 text-xs font-semibold text-slate-700 font-mono whitespace-nowrap">
+              {etiquetaRango}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setSemanaOffset((prev) => Math.min(prev + 1, 0))}
+              disabled={semanaOffset === 0}
+              className="p-1.5 rounded-lg text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-2xs transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+              title="Semana siguiente"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {semanaOffset < 0 && (
+            <button
+              type="button"
+              onClick={() => setSemanaOffset(0)}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-clinical-700 bg-clinical-50 border border-clinical-200/70 hover:bg-clinical-100 transition cursor-pointer"
+            >
+              Hoy
+            </button>
+          )}
+
+          {/* Leyenda */}
+          <div className="flex items-center gap-3.5 text-xs font-semibold text-slate-600 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/70">
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-sky-600 rounded-full" />
               Registros
@@ -112,7 +255,7 @@ export default function DemandChart({ grafico, establecimiento, onRefresh }) {
       {/* Contenedor del Gráfico Recharts */}
       <div className="mt-6 h-[320px] w-full">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={serieSemanal} margin={{ top: 15, right: 20, left: 0, bottom: 10 }}>
+          <LineChart data={serieVisible} margin={{ top: 15, right: 20, left: 0, bottom: 10 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
 
             <XAxis
@@ -185,12 +328,23 @@ export default function DemandChart({ grafico, establecimiento, onRefresh }) {
         </ResponsiveContainer>
       </div>
 
-      {!hayPredicciones && (
+      {/* Aviso informativo según la semana que se está mirando */}
+      {semanaOffset === 0 && !hayPrediccionesVista && (
         <div className="mt-4 pt-3 border-t border-slate-100 flex items-start gap-2 text-xs text-slate-500">
           <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
           <p>
             Aún no hay predicciones calculadas para los próximos días porque el modelo ML requiere
             contar con registros de demanda de 4 días previos en la base de datos para este establecimiento.
+          </p>
+        </div>
+      )}
+
+      {semanaOffset < 0 && !hayRegistrosVista && !hayPrediccionesVista && (
+        <div className="mt-4 pt-3 border-t border-slate-100 flex items-start gap-2 text-xs text-slate-500">
+          <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+          <p>
+            No existen registros ni predicciones almacenadas en la base de datos para la semana del{' '}
+            <strong className="text-slate-700">{etiquetaRango}</strong>.
           </p>
         </div>
       )}
